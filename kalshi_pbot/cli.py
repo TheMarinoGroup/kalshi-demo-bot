@@ -272,6 +272,83 @@ def flatten(
         client.close()
 
 
+@app.command("macro-live")
+def macro_live(
+    live_submit: Annotated[
+        bool,
+        typer.Option(
+            "--live-submit",
+            help="Post real Default-shard orders. Also requires MACRO_LIVE_ARMED=1.",
+        ),
+    ] = False,
+    mock: Annotated[
+        bool,
+        typer.Option("--mock", help="Synthetic macro books. Stays dry-run."),
+    ] = False,
+    series: Annotated[
+        str | None,
+        typer.Option("--series", help="Comma-separated macro series (KXFED*, KXCPI*, …)."),
+    ] = None,
+    ticker: Annotated[
+        str | None,
+        typer.Option("--ticker", help="Optional one-shot market ticker to place after reconcile."),
+    ] = None,
+    side: Annotated[
+        str | None,
+        typer.Option("--side", help="yes or no (outcome you buy). Requires --ticker."),
+    ] = None,
+    price: Annotated[
+        float | None,
+        typer.Option("--price", help="Outcome price in dollars (NO uses the NO price)."),
+    ] = None,
+    count: Annotated[
+        float | None,
+        typer.Option("--count", help="Contract count. Notional = price × count, max $5."),
+    ] = None,
+    port: Annotated[
+        int,
+        typer.Option("--port", help="HUD/API port. Default 8082. 8080 and 8081 are refused."),
+    ] = 8082,
+) -> None:
+    """Macro event pilot (Fed/CPI/GDP/Payrolls). Dry-run unless explicitly armed.
+
+    Does not start the Dig6 crypto 15m maker. Data stays in data/macro-live-pilot/.
+    """
+    from kalshi_pbot.macro_live import MacroArmError, load_macro_settings, run_macro_pilot
+
+    try:
+        settings = load_macro_settings(
+            live_submit=live_submit,
+            mock=mock,
+            series=series,
+            hud_port=port,
+        )
+    except MacroArmError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    configure_logging(settings.log_level, settings.log_json)
+    pending = None
+    if ticker or side or price is not None or count is not None:
+        if not ticker or not side or price is None or count is None:
+            raise typer.BadParameter("--ticker requires --side, --price, and --count")
+        pending = {
+            "ticker": ticker,
+            "side": side,
+            "price": price,
+            "count": count,
+        }
+    log.info(
+        "macro_live_cli",
+        desk="macro-live",
+        dry_run=settings.dry_run,
+        live_armed=settings.live_armed,
+        url=f"http://127.0.0.1:{settings.hud_port}",
+        data_dir="data/macro-live-pilot",
+    )
+    run_macro_pilot(settings, pending=pending)
+
+
 @app.command("reset-kill")
 def reset_kill() -> None:
     """Document how to clear a latched kill switch (process restart + this flag)."""

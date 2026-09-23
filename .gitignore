@@ -22,4 +22,6 @@ htmlcov/
 .DS_Store
 data/*.json
 data/*.jsonl
+data/macro-live-pilot/*
+!data/macro-live-pilot/.gitkeep
 hud/node_modules/

@@ -430,12 +430,14 @@ class KalshiRestClient:
             raise RuntimeError(
                 "paper-tape / dry-run: POST /portfolio/events/orders is disabled"
             )
+        self._assert_macro_armed()
         if self.purpose != "order":
             raise RuntimeError("create_order must use the order-write REST client")
         self._assert_order_write_allowed()
         return self.request("POST", "/portfolio/events/orders", json_body=body)
 
     def cancel_order(self, order_id: str, market_ticker: str) -> httpx.Response:
+        self._assert_macro_armed()
         self._assert_order_write_allowed()
         return self.request(
             "DELETE",
@@ -444,8 +446,23 @@ class KalshiRestClient:
         )
 
     def cancel_all_orders(self) -> httpx.Response:
+        self._assert_macro_armed()
         self._assert_order_write_allowed()
         return self.request("DELETE", "/portfolio/events/orders")
+
+    def _assert_macro_armed(self) -> None:
+        """Macro desk cannot POST/DELETE unless the pilot was explicitly armed.
+
+        Dig6 (series_policy=dig6) is unchanged: --demo-submit still reaches
+        the demo order host.
+        """
+        if getattr(self.settings, "series_policy", "dig6") != "macro":
+            return
+        if not self.settings.live_armed:
+            raise RuntimeError(
+                "macro pilot refuses order POST/DELETE without "
+                "MACRO_LIVE_ARMED=1 and --live-submit"
+            )
 
     def _assert_order_write_allowed(self) -> None:
         if self.purpose != "order":

@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from kalshi_pbot.config import CLIP_MAX, CLIP_MIN, Settings
+from kalshi_pbot.config import Settings
 from kalshi_pbot.kelly import kelly_fraction, over_kelly_max
 from kalshi_pbot.types import (
     IntentKind,
@@ -356,19 +356,21 @@ class RiskEngine:
             )
 
         if not flatten_like:
-            if intent.notional < CLIP_MIN and intent.notional + Decimal("0.01") < CLIP_MIN:
+            clip_min = self.settings.clip_floor
+            clip_max = self.settings.clip_ceiling
+            if intent.notional < clip_min and intent.notional + Decimal("0.01") < clip_min:
                 # Completing/flattening may be smaller; new entries stay in band.
-                if intent.kind is IntentKind.ENTRY and intent.notional < CLIP_MIN:
+                if intent.kind is IntentKind.ENTRY and intent.notional < clip_min:
                     return RiskDecision(
                         False,
                         RejectReason.PER_FILL,
-                        f"clip {intent.notional} below min ${CLIP_MIN}",
+                        f"clip {intent.notional} below min ${clip_min}",
                     )
-            if intent.notional > CLIP_MAX:
+            if intent.notional > clip_max:
                 return RiskDecision(
                     False,
                     RejectReason.PER_FILL,
-                    f"clip {intent.notional} above max ${CLIP_MAX}",
+                    f"clip {intent.notional} above max ${clip_max}",
                 )
 
         projected_windows = set(snapshot.window_ids)

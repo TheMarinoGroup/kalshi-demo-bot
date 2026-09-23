@@ -164,6 +164,23 @@ class Settings(BaseSettings):
     # Production never auto-cancels, even if this is true.
     cancel_orphans: bool = False
 
+    # Dig6 crypto desk. The macro-live entrypoint sets these; leaving them
+    # at the defaults does not change dig6_tight / paper HUD behavior.
+    series_policy: Literal["dig6", "macro"] = "dig6"
+    # Empty → bare UUID client_order_id (Dig6). Macro pilot uses "MACRO-".
+    client_order_prefix: str = ""
+    # Empty → Dig6 tapes/logs unchanged. Macro pilot sets "macro-live".
+    desk_tag: str = ""
+    desk_profile: str = DESK_PROFILE
+    # Macro real-money latch. Dig6 --demo-submit ignores this.
+    live_armed: bool = False
+    # None → Dig6 clip band ($10–$30) and Risk Desk fractions.
+    clip_min_override: Decimal | None = None
+    clip_max_override: Decimal | None = None
+    max_open_override: Decimal | None = None
+    daily_loss_override: Decimal | None = None
+    max_onesided_override: Decimal | None = None
+
     log_level: str = "INFO"
     log_json: bool = False
 
@@ -180,6 +197,20 @@ class Settings(BaseSettings):
     )
     @classmethod
     def _decimalize(cls, value: object) -> Decimal:
+        return D(value)
+
+    @field_validator(
+        "clip_min_override",
+        "clip_max_override",
+        "max_open_override",
+        "daily_loss_override",
+        "max_onesided_override",
+        mode="before",
+    )
+    @classmethod
+    def _optional_decimal(cls, value: object) -> Decimal | None:
+        if value is None or value == "":
+            return None
         return D(value)
 
     @field_validator("series", mode="before")
@@ -216,6 +247,22 @@ class Settings(BaseSettings):
     def _safety(self) -> Settings:
         if self.bankroll <= 0:
             raise ValueError("bankroll must be positive")
+        for name in (
+            "clip_min_override",
+            "clip_max_override",
+            "max_open_override",
+            "daily_loss_override",
+            "max_onesided_override",
+        ):
+            override = getattr(self, name)
+            if override is not None and override <= 0:
+                raise ValueError(f"{name} must be positive")
+        if (
+            self.clip_min_override is not None
+            and self.clip_max_override is not None
+            and self.clip_min_override > self.clip_max_override
+        ):
+            raise ValueError("clip_min_override must be <= clip_max_override")
         if self.latency_ms not in LATENCY_BUCKETS:
             raise ValueError(f"latency_ms must be one of {LATENCY_BUCKETS}")
         if self.settle_recycle_seconds <= 0:
@@ -270,28 +317,58 @@ class Settings(BaseSettings):
     @cached_property
     def series_tickers(self) -> tuple[str, ...]:
         items = [s.strip().upper() for s in self.series.split(",") if s.strip()]
+        if self.series_policy == "macro":
+            # Local import: macro_series must not import Settings.
+            from kalshi_pbot.macro_series import filter_macro_series
+
+            kept = filter_macro_series(items)
+            if not kept:
+                raise ValueError(
+                    "macro series allowlist rejected every ticker "
+                    "(crypto 15m/5m and non-macro series are denied; "
+                    "refusing to fall back to KXBTC15M)"
+                )
+            return kept
         kept = filter_series(items, self.min_window_minutes)
         return kept or DEFAULT_SERIES
 
     @cached_property
+    def clip_floor(self) -> Decimal:
+        if self.clip_min_override is not None:
+            return self.clip_min_override
+        return CLIP_MIN
+
+    @cached_property
+    def clip_ceiling(self) -> Decimal:
+        if self.clip_max_override is not None:
+            return self.clip_max_override
+        return CLIP_MAX
+
+    @cached_property
     def clip(self) -> Decimal:
         clip = self.clip_dollars
-        if clip < CLIP_MIN:
-            return CLIP_MIN
-        if clip > CLIP_MAX:
-            return CLIP_MAX
+        if clip < self.clip_floor:
+            return self.clip_floor
+        if clip > self.clip_ceiling:
+            return self.clip_ceiling
         return clip
 
     @cached_property
     def max_open_notional(self) -> Decimal:
+        if self.max_open_override is not None:
+            return self.max_open_override.quantize(Decimal("0.01"))
         return (self.bankroll * OPEN_NOTIONAL_FRAC).quantize(Decimal("0.01"))
 
     @cached_property
     def daily_loss_limit(self) -> Decimal:
+        if self.daily_loss_override is not None:
+            return self.daily_loss_override.quantize(Decimal("0.01"))
         return (self.bankroll * DAILY_LOSS_FRAC).quantize(Decimal("0.01"))
 
     @cached_property
     def max_onesided(self) -> Decimal:
+        if self.max_onesided_override is not None:
+            return self.max_onesided_override.quantize(Decimal("0.01"))
         return (self.bankroll * ONESIDED_FRAC).quantize(Decimal("0.01"))
 
     @cached_property
@@ -337,7 +414,11 @@ class Settings(BaseSettings):
 
     @property
     def live_submit(self) -> bool:
-        return (not self.dry_run) and (not self.paper_tape)
+        base = (not self.dry_run) and (not self.paper_tape)
+        if self.series_policy == "macro":
+            # Dig6 --demo-submit does not consult this latch.
+            return base and self.live_armed
+        return base
 
     def _is_prod_host(self, url: str) -> bool:
         lowered = url.lower()
@@ -362,6 +443,8 @@ class Settings(BaseSettings):
         return bool(self.api_key_id and (self.private_key_path or self.private_key))
 
     def cfb_index_ids(self) -> list[str]:
+        if self.series_policy == "macro":
+            return []
         ids: list[str] = []
         for series in self.series_tickers:
             idx = CFB_INDEX.get(series)

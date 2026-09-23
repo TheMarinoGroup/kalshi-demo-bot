@@ -399,6 +399,70 @@ Colors: green inside limits / amber ~80% / red breach or kill. There is
 **no** max-daily-notional gauge. Also shown when space allows: drawdown
 from day high, settled-directional %, maker-first compliance, BTC/ETH mix.
 
+## Macro LIVE pilot (event contracts)
+
+Separate from Dig6 crypto 15m MM. It does **not** change `dig6_tight`,
+`start-hud.bat`, or the paper desk on `:8080`. It does **not** auto-quote
+the 15m maker and it does **not** move cash between the Crypto and Default
+shards.
+
+| | Dig6 paper | Dig6 live | Macro pilot |
+| --- | --- | --- | --- |
+| HUD | `:8080` | `:8081` | `:8082` |
+| Data | `data/` | `data/live-pilot/` | `data/macro-live-pilot/` |
+| `client_order_id` | bare UUID | bare UUID | `MACRO-` + UUID |
+| Series | `KXBTC15M` / `KXETH15M` | same | `KXFED*`, `KXCPI*`, `KXGDP*`, `KXPAYROLLS*`, `KXU3*`, other macro |
+| Kill latch | `data/kill-latch.json` | Dig6 live latch | `data/macro-live-pilot/kill-latch.json` |
+| Logs / tape | (unchanged) | | `desk=macro-live` |
+
+Caps for the tiny Default-shard cash pile: bankroll **$34**, clip and max
+idea **$5**, daily kill **$3.40** (about 10%). NO fills use
+`no_price_dollars` (`price_from_order`), the same path as reconcile.
+
+Dry-run is the default (`LIVE_ARMED=0`). Nothing is posted.
+
+```powershell
+# Windows desk — dry-run, HUD http://127.0.0.1:8082
+.\start-macro-live-pilot.ps1
+
+# Arm real Default-shard orders (both are required)
+$env:MACRO_LIVE_ARMED = "1"
+.\start-macro-live-pilot.ps1 -LiveSubmit
+```
+
+```bash
+# Any OS
+python -m kalshi_pbot macro-live --mock          # offline dry-run
+python -m kalshi_pbot macro-live                 # public data, dry-run, :8082
+MACRO_LIVE_ARMED=1 python -m kalshi_pbot macro-live --live-submit
+```
+
+One-shot dry-run order (still no POST unless armed the same way):
+
+```bash
+python -m kalshi_pbot macro-live --mock \
+  --ticker KXFEDDECISION-MOCK --side no --price 0.40 --count 10
+```
+
+`count` is contracts. Notional is `price × count` and must be ≤ $5.
+`price` is the outcome price (a NO buy passes the NO price, not the YES price).
+
+Place / cancel while the HUD is up (dry-run logs the order; armed mode posts):
+
+```bash
+curl -s http://127.0.0.1:8082/api/macro/status
+curl -s -X POST http://127.0.0.1:8082/api/macro/order \
+  -H 'content-type: application/json' \
+  -d '{"ticker":"KXFEDDECISION-26DEC-T4.75","side":"no","price":"0.40","count":"10"}'
+curl -s -X POST http://127.0.0.1:8082/api/macro/cancel \
+  -H 'content-type: application/json' \
+  -d '{"order_id":"ORDER_ID","ticker":"KXFEDDECISION-26DEC-T4.75"}'
+```
+
+`KXBTC15M`, `KXETH15M`, and other crypto `*15M` / `*5M` series are rejected.
+Kill / cancel-all on this desk cancels `MACRO-` orders only. It does not
+send an account-wide delete.
+
 ## Tests
 
 ```bash

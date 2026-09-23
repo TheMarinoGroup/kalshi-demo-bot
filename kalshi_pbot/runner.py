@@ -74,7 +74,7 @@ class PaperBot:
                     hint="prod REST events/books need no key; WS needs demo or read-only prod keys",
                 )
 
-        self.tape = JsonlTape(settings.tape_path)
+        self.tape = JsonlTape(settings.tape_path, desk=settings.desk_tag)
         self.matcher = PaperMatcher(
             latency_ms=settings.latency_ms,
         )
@@ -240,17 +240,20 @@ class PaperBot:
                 extra={"use_yes_price": False},
             )
         await ws.subscribe(["ticker", "market_lifecycle_v2"])
-        cfb = ["cfbenchmarks_value"]
-        if self.settings.cfb_5hz:
-            cfb.append("cfbenchmarks_value_5hz")
-        await ws.subscribe(cfb, extra={"index_ids": self.settings.cfb_index_ids()})
+        index_ids = self.settings.cfb_index_ids()
+        cfb: list[str] = []
+        if index_ids:
+            cfb = ["cfbenchmarks_value"]
+            if self.settings.cfb_5hz:
+                cfb.append("cfbenchmarks_value_5hz")
+            await ws.subscribe(cfb, extra={"index_ids": index_ids})
         if self.settings.live_submit:
             await ws.subscribe(["fill", "market_positions", "user_orders"])
         log.info(
             "ws_subscribed",
             tickers=tickers,
             channels=["orderbook_delta", "trade", "ticker", "market_lifecycle_v2", *cfb],
-            index_ids=self.settings.cfb_index_ids(),
+            index_ids=index_ids,
         )
 
     async def _resubscribe(self) -> None:
@@ -327,33 +330,28 @@ class PaperBot:
             log.warning("ws_error", msg=message.get("msg"))
 
     def _handle_fill_msg(self, body: dict) -> None:
-        from kalshi_pbot.types import D, Fill, Outcome
+        """Apply a user fill. NO prices come from ``price_from_order`` / ``no_price_dollars``."""
+        from kalshi_pbot.reconcile import fill_from_api
 
+        if self.settings.series_policy == "macro":
+            from kalshi_pbot.macro_series import fill_belongs_on_macro_desk
+
+            prefix = self.settings.client_order_prefix or "MACRO-"
+            if not fill_belongs_on_macro_desk(body, prefix):
+                log.info(
+                    "macro_fill_ignored",
+                    ticker=body.get("ticker") or body.get("market_ticker"),
+                    client_order_id=body.get("client_order_id"),
+                    desk=self.settings.desk_tag or "macro-live",
+                )
+                return
         try:
-            outcome_raw = str(body.get("outcome_side") or body.get("side") or "yes").lower()
-            outcome = Outcome.YES if outcome_raw in {"yes", "bid"} else Outcome.NO
-            ticker = body.get("ticker") or body.get("market_ticker")
-            fill = Fill(
-                fill_id=str(body.get("fill_id") or body.get("trade_id") or body.get("order_id")),
-                order_id=str(body.get("order_id") or ""),
-                market_ticker=str(ticker),
-                event_ticker=str(body.get("event_ticker") or ticker),
-                outcome=outcome,
-                price=D(
-                    body.get("price_dollars")
-                    or body.get("yes_price_dollars")
-                    or body.get("price")
-                    or 0
-                ),
-                count=D(body.get("count_fp") or body.get("count") or 0),
-                fee=D(body.get("fee_dollars") or body.get("fee_cost") or 0),
-                is_taker=bool(body.get("is_taker") or body.get("liquidity") == "taker"),
-                ts_ms=int(body.get("ts_ms") or 0),
-            )
-            if fill.count > 0 and fill.price > 0:
-                self.portfolio.apply_fill(fill)
+            fill = fill_from_api(body, event_lookup={}, day=datetime.now(UTC).date())
         except Exception:
             log.exception("fill_parse_failed", body=str(body)[:300])
+            return
+        if fill is not None and fill.count > 0 and fill.price > 0:
+            self.portfolio.apply_fill(fill)
 
     def step(self, now: datetime | None = None) -> list[QuoteIntent]:
         now = now or datetime.now(UTC)
