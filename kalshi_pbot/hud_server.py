@@ -167,6 +167,10 @@ def create_app(bot: Any, hub: HudHub, history: MidHistory) -> FastAPI:
         except Exception:
             log.debug("hud_ws_closed")
 
+    extra = getattr(bot, "mount_routes", None)
+    if callable(extra):
+        extra(app)
+
     if HUD_DIST.is_dir():
         app.mount("/assets", StaticFiles(directory=HUD_DIST / "assets"), name="assets")
 

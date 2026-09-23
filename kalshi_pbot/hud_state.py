@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from kalshi_pbot.config import CFB_INDEX, CLIP_MAX, CLIP_MIN, SETTLE_RECYCLE_BAND, Settings
+from kalshi_pbot.config import CFB_INDEX, SETTLE_RECYCLE_BAND, Settings
 from kalshi_pbot.fees import arb_taker_eligible, pair_cost
 from kalshi_pbot.metrics import compute_metrics
 from kalshi_pbot.risk_engine import (
@@ -77,7 +77,7 @@ def _mode_block(settings: Settings) -> dict[str, Any]:
         badge = "LIVE"
     else:
         badge = "PAPER"
-    return {
+    block = {
         "env": settings.env,
         "dry_run": settings.dry_run,
         "paper_tape": settings.paper_tape,
@@ -91,9 +91,13 @@ def _mode_block(settings: Settings) -> dict[str, Any]:
         "demo_submit": bool(settings.live_submit and settings.env != "production"),
         "desk_mode": desk if desk in {"PAPER", "HITL", "LIVE_BLOCKED"} else "PAPER",
         "desk_lane": "MM",
-        "profile": "dig6_tight",
+        "profile": getattr(settings, "desk_profile", None) or "dig6_tight",
         "paper": True,
     }
+    desk_tag = getattr(settings, "desk_tag", "") or ""
+    if desk_tag:
+        block["desk"] = desk_tag
+    return block
 
 
 class PnlHistory:
@@ -368,11 +372,11 @@ def build_snapshot(bot: Any, history: MidHistory, now: datetime | None = None) -
     onesided_util = _util(port.unpaired_notional, settings.max_onesided)
     windows_util = _util(len(port.window_ids), settings.max_windows)
     daily_util = _util(loss, settings.daily_loss_limit)
-    fill_util = _util(last_notional, CLIP_MAX)
+    fill_util = _util(last_notional, settings.clip_ceiling)
     open_breach = port.open_notional >= settings.max_open_notional
     onesided_breach = port.unpaired_notional >= settings.max_onesided
     daily_breach = port.daily_pnl <= -settings.daily_loss_limit
-    fill_breach = last_notional > CLIP_MAX
+    fill_breach = last_notional > settings.clip_ceiling
 
     windows = []
     gate_rows = []
@@ -494,7 +498,7 @@ def build_snapshot(bot: Any, history: MidHistory, now: datetime | None = None) -
         "fill": {
             "label": "fill",
             "value": _f(last_notional),
-            "max": _f(CLIP_MAX),
+            "max": _f(settings.clip_ceiling),
             "util": fill_util,
             "tone": _tone(fill_util, kill=fill_breach),
         },
@@ -625,8 +629,8 @@ def build_snapshot(bot: Any, history: MidHistory, now: datetime | None = None) -
         "risk": {
             "bankroll": _f(settings.bankroll),
             "clip": _f(settings.clip),
-            "clip_min": _f(CLIP_MIN),
-            "clip_max": _f(CLIP_MAX),
+            "clip_min": _f(settings.clip_floor),
+            "clip_max": _f(settings.clip_ceiling),
             "last_fill": last,
             "open_notional": _f(port.open_notional),
             "max_open": _f(settings.max_open_notional),

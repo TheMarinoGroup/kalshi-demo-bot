@@ -37,8 +37,22 @@ def format_count(count: Decimal) -> str:
     return f"{count.quantize(Decimal('0.01')):.2f}"
 
 
-def build_order_body(intent: QuoteIntent) -> dict[str, object]:
-    client_order_id = intent.client_order_id or str(uuid.uuid4())
+def apply_client_order_prefix(client_order_id: str, prefix: str) -> str:
+    """Dig6 passes an empty prefix and keeps a bare UUID. Macro prepends ``MACRO-``."""
+    if not prefix or client_order_id.startswith(prefix):
+        return client_order_id
+    return f"{prefix}{client_order_id}"
+
+
+def build_order_body(
+    intent: QuoteIntent,
+    *,
+    client_order_prefix: str = "",
+) -> dict[str, object]:
+    client_order_id = apply_client_order_prefix(
+        intent.client_order_id or str(uuid.uuid4()),
+        client_order_prefix,
+    )
     body: dict[str, object] = {
         "ticker": intent.market_ticker,
         "side": intent.book_side().value,
@@ -78,6 +92,22 @@ class ExecutionEngine:
         return self.settings.live_submit and self.rest is not None
 
     def submit(self, intent: QuoteIntent, book: OrderBook | None = None) -> dict[str, object]:
+        if self.settings.series_policy == "macro":
+            from kalshi_pbot.macro_series import is_macro_market_ticker
+
+            if not is_macro_market_ticker(intent.market_ticker):
+                log.warning(
+                    "macro_series_denied",
+                    ticker=intent.market_ticker,
+                    desk=self.settings.desk_tag or "macro-live",
+                )
+                return {
+                    "ok": False,
+                    "rejected": "series_denied",
+                    "ticker": intent.market_ticker,
+                    "dry_run": True,
+                }
+
         if not self.ready_to_trade and increases_open_risk(intent):
             log.warning(
                 "submit_blocked_not_ready",
@@ -105,7 +135,10 @@ class ExecutionEngine:
                     "projected": str(projected),
                 }
 
-        body = build_order_body(intent)
+        body = build_order_body(
+            intent,
+            client_order_prefix=self.settings.client_order_prefix,
+        )
 
         if self.live_submit:
             self.portfolio.orders_submitted += 1
@@ -261,6 +294,10 @@ class ExecutionEngine:
             return {"status": response.status_code}
 
     def cancel_all(self) -> dict[str, object]:
+        # Macro never issues account-wide DELETE (that would hit Dig6 orders).
+        prefix = (self.settings.client_order_prefix or "").strip()
+        if prefix:
+            return self._cancel_prefixed(prefix)
         # Account-wide live cancel waits for a verified book. Paper/local
         # and known-id flatten/cancel stay allowed during reconcile.
         if not self.ready_to_trade and self.live_submit:
@@ -283,6 +320,49 @@ class ExecutionEngine:
                 self.portfolio.drop_resting(oid)
         log.info("cancel_all", status=response.status_code, local=len(ids))
         return {"status": response.status_code, "cancelled": len(ids)}
+
+    def _cancel_prefixed(self, prefix: str) -> dict[str, object]:
+        """Cancel only orders this desk tagged. Never DELETE the whole account."""
+        owned = [
+            order
+            for order in list(self.portfolio.resting.values())
+            if str(order.client_order_id).startswith(prefix)
+            or str(order.order_id).startswith(prefix)
+            or str(order.order_id).startswith(f"dry-{prefix}")
+            or str(order.order_id).startswith(f"paper-{prefix}")
+        ]
+        for oid in list(self.matcher.orders):
+            if prefix in str(oid):
+                self.matcher.cancel(oid, reason="cancel_owned")
+        if self.live_submit and self.rest is None:
+            log.warning("cancel_owned_no_rest", prefix=prefix)
+            return {"ok": False, "error": "not_ready", "prefix": prefix, "cancelled": 0}
+        cancelled = 0
+        for order in owned:
+            self.cancel(
+                CancelIntent(
+                    market_ticker=order.market_ticker,
+                    event_ticker=order.event_ticker,
+                    order_id=order.order_id,
+                    client_order_id=order.client_order_id,
+                    reason="cancel_owned_prefix",
+                )
+            )
+            cancelled += 1
+        log.info(
+            "cancel_owned_prefix",
+            prefix=prefix,
+            cancelled=cancelled,
+            live=self.live_submit,
+            desk=self.settings.desk_tag or "",
+        )
+        if self.tape:
+            self.tape.write("cancel_all", cancelled=cancelled, prefix=prefix)
+        return {
+            "dry_run": not self.live_submit,
+            "cancelled": cancelled,
+            "prefix": prefix,
+        }
 
     def cancel_market(self, ticker: str, event_ticker: str, reason: str) -> None:
         self.matcher.cancel_ticker(ticker, reason=reason)

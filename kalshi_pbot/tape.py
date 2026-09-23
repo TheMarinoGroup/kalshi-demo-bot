@@ -30,12 +30,15 @@ def _jsonable(value: Any) -> Any:
 
 
 class JsonlTape:
-    def __init__(self, path: str | Path | None) -> None:
+    def __init__(self, path: str | Path | None, *, desk: str = "") -> None:
         self.path = Path(path) if path else None
+        self.desk = desk
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def write(self, kind: str, **fields: Any) -> dict[str, Any]:
+        if self.desk and "desk" not in fields:
+            fields = {"desk": self.desk, **fields}
         record = {
             "v": SCHEMA_VERSION,
             "ts": datetime.now(UTC).isoformat(),

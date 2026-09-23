@@ -662,25 +662,39 @@ class Reconciler:
 
         event_lookup = self._event_lookup()
         live = self._live_tickers()
+        positions_raw = list(snapshot.positions)
+        orders_raw = list(snapshot.orders)
+        fills_raw = list(snapshot.fills)
+        settlements_raw = list(snapshot.settlements)
+        if self.settings.series_policy == "macro":
+            from kalshi_pbot.macro_series import scope_macro_snapshot
+
+            positions_raw, orders_raw, fills_raw, settlements_raw = scope_macro_snapshot(
+                positions_raw,
+                orders_raw,
+                fills_raw,
+                settlements_raw,
+                prefix=self.settings.client_order_prefix or "MACRO-",
+            )
         try:
             parsed_positions = [
                 pos
-                for raw in snapshot.positions
+                for raw in positions_raw
                 if (pos := position_from_api(raw, event_lookup=event_lookup, now=now)) is not None
             ]
             parsed_orders = [
                 order
-                for raw in snapshot.orders
+                for raw in orders_raw
                 if (order := resting_from_api(raw, event_lookup=event_lookup)) is not None
             ]
             parsed_fills = [
                 fill
-                for raw in snapshot.fills
+                for raw in fills_raw
                 if (fill := fill_from_api(raw, event_lookup=event_lookup, day=now.date()))
                 is not None
             ]
             blotter = daily_blotter_from_exchange(
-                self.settings, parsed_fills, snapshot.settlements
+                self.settings, parsed_fills, settlements_raw
             )
         except Exception as exc:
             return self._fail(now, f"parse {type(exc).__name__}: {exc}")
@@ -705,7 +719,7 @@ class Reconciler:
             cancelled, parsed_orders = self._cancel_orphans(orphans, parsed_orders)
 
         exchange_occupied = bool(
-            parsed_positions or parsed_orders or parsed_fills or snapshot.settlements
+            parsed_positions or parsed_orders or parsed_fills or settlements_raw
         )
         tape_restore = TapeRestore()
         # Startup is an empty book. Do not wipe in-process fills/PnL that tests
@@ -739,12 +753,12 @@ class Reconciler:
             else:
                 self._apply_exchange_sync(parsed_positions, parsed_orders, blotter)
                 blotter_fills = len(parsed_fills)
-                settlements_applied = len(snapshot.settlements)
+                settlements_applied = len(settlements_raw)
                 source = SOURCE_EXCHANGE_SYNC
         else:
             self._apply_exchange_sync(parsed_positions, parsed_orders, blotter)
             blotter_fills = len(parsed_fills)
-            settlements_applied = len(snapshot.settlements)
+            settlements_applied = len(settlements_raw)
             source = SOURCE_EXCHANGE_SYNC
             if self.settings.paper_tape:
                 log.info(
@@ -752,7 +766,7 @@ class Reconciler:
                     positions=len(parsed_positions),
                     resting=len(parsed_orders),
                     fills=len(parsed_fills),
-                    settlements=len(snapshot.settlements),
+                    settlements=len(settlements_raw),
                 )
 
         self._mark_ready(
