@@ -28,7 +28,7 @@ from kalshi_pbot.market_data import (
 from kalshi_pbot.metrics import compute_metrics, emit_metrics
 from kalshi_pbot.paper_matcher import PaperMatcher
 from kalshi_pbot.portfolio import Portfolio
-from kalshi_pbot.reconcile import Reconciler
+from kalshi_pbot.reconcile import Reconciler, price_from_order
 from kalshi_pbot.risk_engine import (
     RiskEngine,
     recycle_ready,
@@ -333,18 +333,14 @@ class PaperBot:
             outcome_raw = str(body.get("outcome_side") or body.get("side") or "yes").lower()
             outcome = Outcome.YES if outcome_raw in {"yes", "bid"} else Outcome.NO
             ticker = body.get("ticker") or body.get("market_ticker")
+            price = price_from_order(body, outcome)
             fill = Fill(
                 fill_id=str(body.get("fill_id") or body.get("trade_id") or body.get("order_id")),
                 order_id=str(body.get("order_id") or ""),
                 market_ticker=str(ticker),
                 event_ticker=str(body.get("event_ticker") or ticker),
                 outcome=outcome,
-                price=D(
-                    body.get("price_dollars")
-                    or body.get("yes_price_dollars")
-                    or body.get("price")
-                    or 0
-                ),
+                price=price if price is not None else D(0),
                 count=D(body.get("count_fp") or body.get("count") or 0),
                 fee=D(body.get("fee_dollars") or body.get("fee_cost") or 0),
                 is_taker=bool(body.get("is_taker") or body.get("liquidity") == "taker"),

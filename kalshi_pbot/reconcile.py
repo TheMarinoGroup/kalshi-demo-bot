@@ -262,13 +262,24 @@ def outcome_from_order(raw: dict[str, Any]) -> Outcome | None:
 
 
 def price_from_order(raw: dict[str, Any], outcome: Outcome) -> Decimal | None:
+    """Dollar price of this outcome.
+
+    ``yes_price_dollars``, ``yes_price``, ``price``, and ``price_dollars`` are
+    the YES leg on both REST and the fill websocket. NO must use
+    ``no_price_dollars`` / ``no_price``, or ``1 - YES`` when the NO leg is absent.
+    """
     if outcome is Outcome.YES:
-        value = raw.get("yes_price_dollars") or raw.get("yes_price") or raw.get("price")
+        value = (
+            raw.get("yes_price_dollars")
+            or raw.get("yes_price")
+            or raw.get("price")
+            or raw.get("price_dollars")
+        )
         return D(value) if value not in (None, "") else None
     value = raw.get("no_price_dollars") or raw.get("no_price")
     if value not in (None, ""):
         return D(value)
-    yes = raw.get("yes_price_dollars") or raw.get("price")
+    yes = raw.get("yes_price_dollars") or raw.get("price") or raw.get("price_dollars")
     if yes not in (None, ""):
         return (Decimal("1") - D(yes)).quantize(Decimal("0.0001"))
     return None
