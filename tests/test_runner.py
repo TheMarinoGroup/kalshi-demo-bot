@@ -353,3 +353,102 @@ def test_runner_restores_daily_kill_latch_on_new_process() -> None:
     assert second.risk.kill_active
     assert "daily_loss" in second.risk.kill_reason
     assert second.portfolio.kill_active is True
+
+
+def _ws_fill_body(**overrides: object) -> dict:
+    body: dict = {
+        "trade_id": "fill-1",
+        "order_id": "ord-1",
+        "market_ticker": "KXBTC15M-T",
+        "outcome_side": "yes",
+        "side": "yes",
+        "yes_price_dollars": "0.0700",
+        "no_price_dollars": "0.9300",
+        "price_dollars": "0.0700",
+        "count_fp": "10.00",
+        "fee_cost": "0.0000",
+        "is_taker": False,
+        "ts_ms": 1_700_000_000_000,
+    }
+    body.update(overrides)
+    return body
+
+
+def _capture_fills(bot: PaperBot) -> list[Fill]:
+    seen: list[Fill] = []
+    original = bot.portfolio.apply_fill
+
+    def capture(fill: Fill, **kwargs: object) -> bool:
+        seen.append(fill)
+        return original(fill, **kwargs)
+
+    bot.portfolio.apply_fill = capture  # type: ignore[method-assign]
+    return seen
+
+
+def test_live_ws_no_fill_uses_no_price() -> None:
+    """Paired YES@0.07 + NO must book the NO leg (~0.93), not the YES price."""
+    bot = PaperBot(Settings(mock=True, dry_run=True, series="KXBTC15M"))
+    seen = _capture_fills(bot)
+    bot._handle_fill_msg(_ws_fill_body())
+    bot._handle_fill_msg(
+        _ws_fill_body(
+            trade_id="fill-no",
+            order_id="ord-no",
+            outcome_side="no",
+            side="no",
+            book_side="ask",
+        )
+    )
+
+    assert [fill.outcome for fill in seen] == [Outcome.YES, Outcome.NO]
+    assert seen[0].price == Decimal("0.07")
+    assert seen[1].price == Decimal("0.93")
+    snap = bot.portfolio.snapshot()
+    assert snap.realized_pnl == Decimal("0")
+    assert snap.daily_pnl == Decimal("0")
+    pos = bot.portfolio.positions["KXBTC15M-T"]
+    assert pos.yes_qty == Decimal("0")
+    assert pos.no_qty == Decimal("0")
+
+
+def test_live_ws_no_fill_without_no_price_uses_complement() -> None:
+    bot = PaperBot(Settings(mock=True, dry_run=True, series="KXBTC15M"))
+    seen = _capture_fills(bot)
+    body = _ws_fill_body(outcome_side="no", side="no", trade_id="fill-no")
+    del body["no_price_dollars"]
+    bot._handle_fill_msg(body)
+    assert len(seen) == 1
+    assert seen[0].outcome is Outcome.NO
+    assert seen[0].price == Decimal("0.9300")
+
+
+def test_live_ws_no_fill_price_dollars_alone_is_yes_leg() -> None:
+    bot = PaperBot(Settings(mock=True, dry_run=True, series="KXBTC15M"))
+    seen = _capture_fills(bot)
+    bot._handle_fill_msg(
+        {
+            "trade_id": "fill-no",
+            "order_id": "ord-no",
+            "market_ticker": "KXBTC15M-T",
+            "outcome_side": "no",
+            "price_dollars": "0.07",
+            "count_fp": "10.00",
+            "ts_ms": 1,
+        }
+    )
+    assert len(seen) == 1
+    assert seen[0].price == Decimal("0.9300")
+
+
+def test_live_ws_yes_fill_price_unchanged() -> None:
+    bot = PaperBot(Settings(mock=True, dry_run=True, series="KXBTC15M"))
+    seen = _capture_fills(bot)
+    bot._handle_fill_msg(_ws_fill_body(yes_price_dollars="0.0700", price_dollars="0.0700"))
+    only_legacy = _ws_fill_body(trade_id="fill-legacy", order_id="ord-legacy")
+    del only_legacy["yes_price_dollars"]
+    del only_legacy["no_price_dollars"]
+    bot._handle_fill_msg(only_legacy)
+    assert [fill.outcome for fill in seen] == [Outcome.YES, Outcome.YES]
+    assert seen[0].price == Decimal("0.07")
+    assert seen[1].price == Decimal("0.07")
